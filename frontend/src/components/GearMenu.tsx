@@ -147,6 +147,18 @@ function UploadBox({ onImported }: { onImported: () => void }) {
         <div className="alert alert-success">
           Оброблено рядків: <strong>{result.row_count}</strong> (додано{' '}
           {result.inserted}, оновлено {result.updated})
+          {result.errors && result.errors.length > 0 && (
+            <details className="warnings" open>
+              <summary>Не додано рядків: {result.errors.length}</summary>
+              <ul>
+                {result.errors.map((er, i) => (
+                  <li key={i}>
+                    Рядок {er.line}: {er.reason}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
           {result.warnings && result.warnings.length > 0 && (
             <details className="warnings">
               <summary>Попередження ({result.warnings.length})</summary>

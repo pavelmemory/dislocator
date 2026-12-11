@@ -3,11 +3,13 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
 
@@ -105,6 +107,42 @@ func SeedAdmin(ctx context.Context, pool *pgxpool.Pool, login, password string) 
 		 ON CONFLICT (login) DO NOTHING`, login, string(hash))
 	if err != nil {
 		return fmt.Errorf("insert seed user: %w", err)
+	}
+	return nil
+}
+
+// SeedServiceUser creates or updates the machine account with role "service".
+// Unlike SeedAdmin it always (re)writes the password hash, so rotating the
+// password is just changing SERVICE_PASSWORD and restarting. It refuses to
+// touch an existing login that is not a service account.
+func SeedServiceUser(ctx context.Context, pool *pgxpool.Pool, login, password string) error {
+	var role, hash string
+	err := pool.QueryRow(ctx,
+		`SELECT role, password_hash FROM users WHERE login=$1`, login,
+	).Scan(&role, &hash)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		// create below
+	case err != nil:
+		return fmt.Errorf("check service user: %w", err)
+	case role != "service":
+		return fmt.Errorf("login %q already exists with role %q; choose another SERVICE_LOGIN", login, role)
+	default:
+		if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil {
+			return nil // unchanged
+		}
+	}
+
+	newHash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	_, err = pool.Exec(ctx,
+		`INSERT INTO users(login, password_hash, role) VALUES($1,$2,'service')
+		 ON CONFLICT (login) DO UPDATE SET password_hash=EXCLUDED.password_hash
+		 WHERE users.role='service'`, login, string(newHash))
+	if err != nil {
+		return fmt.Errorf("upsert service user: %w", err)
 	}
 	return nil
 }

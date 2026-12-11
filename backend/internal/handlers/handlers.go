@@ -4,8 +4,8 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -19,7 +19,7 @@ import (
 	"dislocator/backend/internal/auth"
 	"dislocator/backend/internal/columns"
 	"dislocator/backend/internal/config"
-	"dislocator/backend/internal/parser"
+	"dislocator/backend/internal/importer"
 	"dislocator/backend/internal/query"
 )
 
@@ -279,11 +279,15 @@ func (a *API) Register(w http.ResponseWriter, r *http.Request) {
 
 // --- imports (upload) ---
 
-// Upload parses an xlsx and appends its rows as a new import (admin only).
+// maxImportBytes caps an uploaded workbook.
+const maxImportBytes = 64 << 20
+
+// Upload parses an xlsx and upserts its rows as a new import (admin only).
 func (a *API) Upload(w http.ResponseWriter, r *http.Request) {
 	claims, _ := auth.FromContext(r.Context())
 
-	if err := r.ParseMultipartForm(64 << 20); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, maxImportBytes+1<<20)
+	if err := r.ParseMultipartForm(maxImportBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid multipart form")
 		return
 	}
@@ -294,124 +298,84 @@ func (a *API) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	result, err := parser.Parse(file)
-	if err != nil {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
-			"error": "cannot parse file: " + err.Error(),
-		})
-		return
-	}
-	if len(result.Rows) == 0 {
-		writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
-			"error":    "no data rows found in file",
-			"warnings": result.Warnings,
-		})
-		return
-	}
-
-	ctx := r.Context()
-	tx, err := a.Pool.Begin(ctx)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "database error")
-		return
-	}
-	defer tx.Rollback(ctx)
-
-	var importID int64
-	err = tx.QueryRow(ctx,
-		`INSERT INTO imports(filename, uploaded_by, row_count)
-		 VALUES($1,$2,$3) RETURNING id`,
-		header.Filename, claims.Subject, len(result.Rows),
-	).Scan(&importID)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "cannot create import record")
-		return
-	}
-
-	// Upsert on the business key (wagon_number, operation_date, operation).
-	// A matching existing row is UPDATED (all columns + import_id) rather than
-	// duplicated. RETURNING (xmax = 0) distinguishes inserts (true) from
-	// updates (false).
-	upsertSQL := buildUpsertSQL()
-	batch := &pgx.Batch{}
-	for _, row := range result.Rows {
-		args := make([]interface{}, 0, len(columns.All())+1)
-		args = append(args, importID)
-		for _, c := range columns.All() {
-			args = append(args, row[c.Key])
-		}
-		batch.Queue(upsertSQL, args...)
-	}
-
-	br := tx.SendBatch(ctx, batch)
-	inserted, updated := 0, 0
-	batchErr := error(nil)
-	for range result.Rows {
-		var wasInsert bool
-		if err := br.QueryRow().Scan(&wasInsert); err != nil {
-			batchErr = err
-			break
-		}
-		if wasInsert {
-			inserted++
-		} else {
-			updated++
-		}
-	}
-	if err := br.Close(); err != nil && batchErr == nil {
-		batchErr = err
-	}
-	if batchErr != nil {
-		writeErr(w, http.StatusInternalServerError, "cannot store rows: "+batchErr.Error())
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		writeErr(w, http.StatusInternalServerError, "database error")
-		return
-	}
-
-	resp := map[string]interface{}{
-		"import_id": importID,
-		"row_count": len(result.Rows),
-		"inserted":  inserted,
-		"updated":   updated,
-	}
-	if len(result.Warnings) > 0 {
-		resp["warnings"] = result.Warnings
-	}
-	writeJSON(w, http.StatusCreated, resp)
+	a.runImport(w, r, file, importer.Opts{
+		Filename:   header.Filename,
+		UploadedBy: claims.Subject,
+		Source:     importer.SourceWeb,
+	})
 }
 
-// buildUpsertSQL constructs the INSERT ... ON CONFLICT ... DO UPDATE statement
-// for a single dislocation row (import_id + all registry columns), keyed on the
-// business-key columns. Placeholders are $1..$N in (import_id, cols...) order.
-func buildUpsertSQL() string {
-	cols := columns.All()
-	names := make([]string, 0, len(cols)+1)
-	placeholders := make([]string, 0, len(cols)+1)
-	names = append(names, "import_id")
-	placeholders = append(placeholders, "$1")
-	for i, c := range cols {
-		names = append(names, `"`+c.Key+`"`)
-		placeholders = append(placeholders, fmt.Sprintf("$%d", i+2))
+// maxServiceImportBytes is Telegram's bot download limit (20 MB).
+const maxServiceImportBytes = 20 << 20
+
+// maxIdempotencyKeyLen bounds the Idempotency-Key header.
+const maxIdempotencyKeyLen = 200
+
+// ServiceImport is the machine-to-machine import used by the Telegram bot
+// (service role only). Same storage semantics as Upload; additionally an
+// optional Idempotency-Key header makes retries return the first result.
+func (a *API) ServiceImport(w http.ResponseWriter, r *http.Request) {
+	claims, _ := auth.FromContext(r.Context())
+
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if len(key) > maxIdempotencyKeyLen {
+		writeErr(w, http.StatusBadRequest, "Idempotency-Key too long")
+		return
+	}
+	source := strings.TrimSpace(r.URL.Query().Get("source"))
+	if source == "" {
+		source = importer.SourceTelegram
+	}
+	if source != importer.SourceTelegram {
+		writeErr(w, http.StatusBadRequest, "unknown source")
+		return
 	}
 
-	// On conflict, refresh import_id and every column from the incoming row.
-	setParts := []string{"import_id = EXCLUDED.import_id"}
-	for _, c := range cols {
-		setParts = append(setParts, fmt.Sprintf(`"%s" = EXCLUDED."%s"`, c.Key, c.Key))
+	r.Body = http.MaxBytesReader(w, r.Body, maxServiceImportBytes+1<<20)
+	if err := r.ParseMultipartForm(maxServiceImportBytes); err != nil {
+		writeErr(w, http.StatusRequestEntityTooLarge, "file too large or invalid multipart form")
+		return
+	}
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "missing file field")
+		return
+	}
+	defer file.Close()
+	if !strings.HasSuffix(strings.ToLower(header.Filename), ".xlsx") {
+		writeErr(w, http.StatusUnsupportedMediaType, "only .xlsx files are supported")
+		return
 	}
 
-	return fmt.Sprintf(
-		`INSERT INTO %s (%s) VALUES (%s)
-		 ON CONFLICT (wagon_number, operation_date, operation)
-		 DO UPDATE SET %s
-		 RETURNING (xmax = 0) AS inserted`,
-		query.Table,
-		strings.Join(names, ", "),
-		strings.Join(placeholders, ", "),
-		strings.Join(setParts, ", "),
-	)
+	a.runImport(w, r, file, importer.Opts{
+		Filename:   header.Filename,
+		UploadedBy: claims.Subject,
+		Source:     source,
+		ExternalID: key,
+	})
+}
+
+func (a *API) runImport(w http.ResponseWriter, r *http.Request, file io.Reader, o importer.Opts) {
+	res, err := importer.Run(r.Context(), a.Pool, file, o)
+	var perr *importer.ParseError
+	switch {
+	case errors.As(err, &perr):
+		writeErr(w, http.StatusUnprocessableEntity, perr.Error())
+	case errors.Is(err, importer.ErrNoRows):
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
+			"error":    err.Error(),
+			"warnings": res.Warnings,
+		})
+	case errors.Is(err, importer.ErrInProgress):
+		writeErr(w, http.StatusConflict, err.Error())
+	case err != nil:
+		log.Printf("import %q by %s failed: %v", o.Filename, o.UploadedBy, err)
+		writeErr(w, http.StatusInternalServerError, "cannot store rows")
+	case res.Replayed:
+		writeJSON(w, http.StatusOK, res)
+	default:
+		writeJSON(w, http.StatusCreated, res)
+	}
 }
 
 // --- data query ---

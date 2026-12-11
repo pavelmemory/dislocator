@@ -21,3 +21,7 @@ services:
         value: admin
       - key: ADMIN_PASSWORD
         sync: false          # set a strong password for the first admin
+      - key: SERVICE_LOGIN
+        value: telegram-bot  # machine account used by the Telegram bot
+      - key: SERVICE_PASSWORD
+        sync: false          # >= 32 random chars; same value as the bot's secret

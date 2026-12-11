@@ -45,6 +45,17 @@ As admin you can:
 
 Viewers and admins can both browse, search, sort, and share views of the data.
 
+### Import via Telegram
+
+Files can also be imported by forwarding the `.xlsx` to a Telegram bot (or posting it
+in a channel where the bot is an admin). The bot replies with the number of new and
+updated rows and every line that could not be stored. The bot runs for free on
+Cloudflare Workers and calls the API as a least-privilege **service** account.
+
+- Architecture & security: [docs/telegram/ARCHITECTURE.md](docs/telegram/ARCHITECTURE.md)
+- What you need to set up by hand: [docs/telegram/SETUP.md](docs/telegram/SETUP.md)
+- Design decisions: [docs/telegram/PLAN.md](docs/telegram/PLAN.md)
+
 ## Table features
 
 - Two-level headers matching the source file (including the `ВРП ВУ-23` / `ВРП ВУ-36` groups).
@@ -82,10 +93,11 @@ npm run dev                # http://localhost:5173, proxies /api -> :8080
 ## Project layout
 
 ```
-backend/     Go API, migrations, Dockerfile
-frontend/    React SPA, Dockerfile (nginx)
+backend/       Go API, migrations, Dockerfile
+frontend/      React SPA, Dockerfile (nginx)
+telegram-bot/  Telegram import bot (Cloudflare Worker)
 infra/       Caddyfile (HTTPS reverse proxy)
-docs/        CONTRACT.md (spec) + columns.json (column model)
+docs/          CONTRACT.md (spec) + columns.json (column model) + telegram/
 docker-compose.yml
 ```
 

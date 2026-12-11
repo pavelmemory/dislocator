@@ -36,6 +36,12 @@ func main() {
 	if err := db.SeedAdmin(ctx, pool, cfg.AdminLogin, cfg.AdminPassword); err != nil {
 		log.Fatalf("seed: %v", err)
 	}
+	if cfg.ServicePassword != "" {
+		if err := db.SeedServiceUser(ctx, pool, cfg.ServiceLogin, cfg.ServicePassword); err != nil {
+			log.Fatalf("seed service user: %v", err)
+		}
+		log.Printf("service user %q enabled", cfg.ServiceLogin)
+	}
 
 	mgr := auth.NewManager(cfg.JWTSecret)
 	api := handlers.New(pool, mgr, cfg)
@@ -67,9 +73,17 @@ func main() {
 		r.Get("/signup-links/{token}", api.GetSignupLink)
 		r.Post("/register", api.Register)
 
-		// Authenticated.
+		// Machine accounts (role "service"): import only, nothing else.
 		r.Group(func(r chi.Router) {
 			r.Use(mgr.RequireAuth)
+			r.Use(mgr.RequireRole(auth.RoleService))
+			r.Post("/service/imports", api.ServiceImport)
+		})
+
+		// Authenticated humans (admin, viewer). Service accounts get 403.
+		r.Group(func(r chi.Router) {
+			r.Use(mgr.RequireAuth)
+			r.Use(mgr.RequireRole(auth.RoleAdmin, auth.RoleViewer))
 			r.Get("/auth/me", api.Me)
 			r.Get("/data", api.Data)
 			r.Get("/data/export", api.Export)

@@ -142,6 +142,14 @@ users.
 
 ---
 
+## Optional: import via Telegram
+
+To import files by forwarding them to a Telegram bot, follow
+**[telegram/SETUP.md](telegram/SETUP.md)**. It adds a `SERVICE_PASSWORD` env var on
+Render and deploys a small free Cloudflare Worker.
+
+---
+
 ## Free-tier behavior to expect
 
 - **First request after idle is slow.** The Render free instance sleeps after

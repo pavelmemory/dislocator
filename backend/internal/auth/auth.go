@@ -11,13 +11,20 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
-// TTL is the access-token lifetime.
+// TTL is the access-token lifetime for human users.
 const TTL = 12 * time.Hour
+
+// ServiceTTL is the access-token lifetime for machine (service) accounts. It is
+// short because a service client simply logs in again for each job.
+const ServiceTTL = 15 * time.Minute
 
 // Roles.
 const (
 	RoleAdmin  = "admin"
 	RoleViewer = "viewer"
+	// RoleService is a machine account (e.g. the Telegram bot). It may only
+	// call the /api/service/* endpoints.
+	RoleService = "service"
 )
 
 type ctxKey string
@@ -42,7 +49,11 @@ func NewManager(secret string) *Manager {
 
 // Issue creates a signed token for the given login and role.
 func (m *Manager) Issue(login, role string) (string, time.Time, error) {
-	exp := time.Now().Add(TTL)
+	ttl := TTL
+	if role == RoleService {
+		ttl = ServiceTTL
+	}
+	exp := time.Now().Add(ttl)
 	claims := Claims{
 		Role: role,
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -101,19 +112,33 @@ func (m *Manager) RequireAuth(next http.Handler) http.Handler {
 	})
 }
 
+// RequireRole ensures the authenticated user has one of the given roles. Must
+// be chained after RequireAuth.
+func (m *Manager) RequireRole(roles ...string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims, ok := FromContext(r.Context())
+			if !ok {
+				writeErr(w, http.StatusUnauthorized, "not authenticated")
+				return
+			}
+			for _, role := range roles {
+				if claims.Role == role {
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+			if len(roles) == 1 {
+				writeErr(w, http.StatusForbidden, roles[0]+" role required")
+			} else {
+				writeErr(w, http.StatusForbidden, "insufficient role")
+			}
+		})
+	}
+}
+
 // RequireAdmin ensures the authenticated user has the admin role. Must be
 // chained after RequireAuth.
 func (m *Manager) RequireAdmin(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		claims, ok := FromContext(r.Context())
-		if !ok {
-			writeErr(w, http.StatusUnauthorized, "not authenticated")
-			return
-		}
-		if claims.Role != RoleAdmin {
-			writeErr(w, http.StatusForbidden, "admin role required")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
+	return m.RequireRole(RoleAdmin)(next)
 }

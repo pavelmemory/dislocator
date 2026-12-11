@@ -38,6 +38,8 @@ export interface ImportResponse {
   row_count: number;
   inserted: number;
   updated: number;
+  /** Lines that could not be stored (all other lines were). */
+  errors?: { line: number; code?: string; reason: string }[];
   warnings?: string[];
 }
 

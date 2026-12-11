@@ -17,7 +17,16 @@ type Config struct {
 	// any public deployment.
 	AdminLogin    string
 	AdminPassword string
+	// Optional machine account (role "service") used by the Telegram bot to
+	// call POST /api/service/imports. Seeded/updated on every startup when
+	// ServicePassword is set; disabled when it is empty.
+	ServiceLogin    string
+	ServicePassword string
 }
+
+// MinServicePasswordLen is the minimum accepted SERVICE_PASSWORD length. The
+// service password is machine-generated, so it can and must be long.
+const MinServicePasswordLen = 32
 
 // Load reads configuration from the environment, applying defaults where
 // allowed. Only PORT and the initial admin credentials have defaults.
@@ -29,6 +38,12 @@ func Load() (Config, error) {
 		Port:          os.Getenv("PORT"),
 		AdminLogin:    os.Getenv("ADMIN_LOGIN"),
 		AdminPassword: os.Getenv("ADMIN_PASSWORD"),
+
+		ServiceLogin:    os.Getenv("SERVICE_LOGIN"),
+		ServicePassword: os.Getenv("SERVICE_PASSWORD"),
+	}
+	if c.ServiceLogin == "" {
+		c.ServiceLogin = "telegram-bot"
 	}
 	if c.Port == "" {
 		c.Port = "8080"
@@ -44,6 +59,12 @@ func Load() (Config, error) {
 	}
 	if c.JWTSecret == "" {
 		return c, fmt.Errorf("JWT_SECRET is required")
+	}
+	if c.ServicePassword != "" && len(c.ServicePassword) < MinServicePasswordLen {
+		return c, fmt.Errorf("SERVICE_PASSWORD must be at least %d characters", MinServicePasswordLen)
+	}
+	if c.ServicePassword != "" && c.ServiceLogin == c.AdminLogin {
+		return c, fmt.Errorf("SERVICE_LOGIN must differ from ADMIN_LOGIN")
 	}
 	return c, nil
 }

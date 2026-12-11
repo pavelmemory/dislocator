@@ -4,6 +4,7 @@ package parser
 import (
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -20,8 +21,25 @@ const SheetName = "Висновок"
 type Result struct {
 	// Rows are ordered; each row maps column key -> value
 	// (int64 | string | time.Time | nil).
-	Rows     []map[string]interface{}
+	Rows []map[string]interface{}
+	// Lines[i] is the 1-based spreadsheet line Rows[i] came from.
+	Lines []int
+	// Warnings are human-readable cell problems (kept for the web UI).
 	Warnings []string
+	// Issues are the same problems in structured form: the row is still
+	// imported, with NULL in the offending cell.
+	Issues []Issue
+}
+
+// Issue describes a non-empty cell that could not be converted to its
+// column's type.
+type Issue struct {
+	Line   int    `json:"line"`
+	Column string `json:"column"` // column key
+	Label  string `json:"label"`  // human column label (from columns.json)
+	Type   string `json:"type"`   // column type: integer | date | datetime | text
+	Value  string `json:"value"`  // raw cell value
+	Reason string `json:"reason"`
 }
 
 // dateLayouts are fallbacks for date/datetime cells stored as text.
@@ -86,9 +104,14 @@ func Parse(r io.Reader) (*Result, error) {
 			if warn != "" {
 				res.Warnings = append(res.Warnings,
 					fmt.Sprintf("row %d, column %q: %s", rowIdx, col.Key, warn))
+				res.Issues = append(res.Issues, Issue{
+					Line: rowIdx, Column: col.Key, Label: col.Label, Type: string(col.Type),
+					Value: strings.TrimSpace(raw), Reason: warn,
+				})
 			}
 		}
 		res.Rows = append(res.Rows, row)
+		res.Lines = append(res.Lines, rowIdx)
 	}
 	return res, nil
 }
@@ -111,6 +134,10 @@ func coerce(col columns.Column, raw string) (interface{}, string) {
 		}
 		// Cells may be stored as floats (e.g. "3884" or "0"); accept whole numbers.
 		if fv, err := strconv.ParseFloat(t, 64); err == nil {
+			// float64(math.MaxInt64) rounds up to 2^63, so use >= for the upper bound.
+			if fv >= math.MaxInt64 || fv < math.MinInt64 || math.IsNaN(fv) {
+				return nil, fmt.Sprintf("integer out of range: %q", raw)
+			}
 			return int64(fv), ""
 		}
 		if iv, err := strconv.ParseInt(t, 10, 64); err == nil {

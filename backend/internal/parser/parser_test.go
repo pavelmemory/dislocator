@@ -4,6 +4,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"dislocator/backend/internal/columns"
 )
 
 func TestParseSample(t *testing.T) {
@@ -45,5 +47,45 @@ func TestParseSample(t *testing.T) {
 	// text trimming.
 	if rps, ok := first["rps"].(string); !ok || rps != "ПВ" {
 		t.Fatalf("rps = %q (%T), want trimmed \"ПВ\"", first["rps"], first["rps"])
+	}
+}
+
+func TestParseSampleLines(t *testing.T) {
+	f, err := os.Open("../../testdata/sample.xlsx")
+	if err != nil {
+		t.Fatalf("open sample: %v", err)
+	}
+	defer f.Close()
+
+	res, err := Parse(f)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(res.Lines) != len(res.Rows) {
+		t.Fatalf("len(Lines)=%d, len(Rows)=%d", len(res.Lines), len(res.Rows))
+	}
+	if res.Lines[0] != 3 {
+		t.Fatalf("first data line = %d, want 3", res.Lines[0])
+	}
+	for i := 1; i < len(res.Lines); i++ {
+		if res.Lines[i] <= res.Lines[i-1] {
+			t.Fatalf("lines not increasing at %d: %d after %d", i, res.Lines[i], res.Lines[i-1])
+		}
+	}
+	if len(res.Issues) != len(res.Warnings) {
+		t.Fatalf("issues=%d warnings=%d", len(res.Issues), len(res.Warnings))
+	}
+}
+
+func TestCoerceIntegerOutOfRange(t *testing.T) {
+	col := columns.Column{Key: "wagon_number", Type: columns.TypeInteger}
+	if v, warn := coerce(col, "99999999999999999999"); v != nil || warn == "" {
+		t.Fatalf("got (%v, %q), want (nil, warning)", v, warn)
+	}
+	if v, warn := coerce(col, "abc"); v != nil || warn == "" {
+		t.Fatalf("got (%v, %q), want (nil, warning)", v, warn)
+	}
+	if v, warn := coerce(col, "3884"); v != int64(3884) || warn != "" {
+		t.Fatalf("got (%v, %q), want (3884, \"\")", v, warn)
 	}
 }

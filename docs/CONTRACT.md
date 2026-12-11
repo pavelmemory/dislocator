@@ -30,7 +30,7 @@ Migrations live in `backend/migrations` (`0001_init.up.sql` etc.). Applied autom
 CREATE TABLE users (
   login         TEXT PRIMARY KEY,           -- business PK, unique
   password_hash TEXT NOT NULL,              -- bcrypt
-  role          TEXT NOT NULL CHECK (role IN ('admin','viewer')),
+  role          TEXT NOT NULL CHECK (role IN ('admin','viewer','service')),
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -48,7 +48,10 @@ CREATE TABLE imports (
   filename     TEXT NOT NULL,
   uploaded_by  TEXT NOT NULL REFERENCES users(login),
   uploaded_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-  row_count    INTEGER NOT NULL DEFAULT 0
+  row_count    INTEGER NOT NULL DEFAULT 0,
+  source       TEXT NOT NULL DEFAULT 'web',   -- 'web' | 'telegram'
+  external_id  TEXT,                          -- idempotency key, unique when not NULL
+  result       JSONB                          -- import summary, replayed on retry
 );
 
 CREATE TABLE dislocation (
@@ -72,7 +75,8 @@ Seed: on startup, if user `test` does not exist, create it with role `admin`, pa
 
 - Login → `POST /api/auth/login` returns a **JWT access token** (HS256, secret from env `JWT_SECRET`, TTL 12h) with claims `{ sub: login, role, exp }`.
 - Frontend stores the token and sends `Authorization: Bearer <token>` on every request.
-- Middleware: `requireAuth` (valid token) and `requireAdmin` (role=admin). Viewer and admin can read data; only admin can upload and create signup links.
+- Middleware: `requireAuth` (valid token) and `requireRole(...)`. Viewer and admin can read data; only admin can upload and create signup links.
+- Role `service` is a machine account (the Telegram bot). It may call **only** `POST /api/service/imports`; every other authenticated endpoint returns 403 for it. Its token TTL is 15 min. It is created/updated on startup from `SERVICE_LOGIN`/`SERVICE_PASSWORD` (password ≥ 32 chars) and can never be created through a signup link.
 
 ## 4. HTTP API
 
@@ -87,7 +91,8 @@ Base path `/api`. All JSON. Errors: `{ "error": "message" }` with appropriate st
 | POST | `/api/admin/signup-links` | admin | `{ role: "admin"\|"viewer" }` | `{ token, role, expires_at, url }` |
 | GET  | `/api/signup-links/:token` | none | — | `{ role, expires_at, valid: bool }` (checks not expired/used) |
 | POST | `/api/register` | none | `{ token, login, password }` | `201 { login, role }`; 409 if login taken; 410 if link invalid/expired/used |
-| POST | `/api/admin/imports` | admin | multipart `file` (.xlsx) | `201 { import_id, row_count }`; 422 on parse errors with details |
+| POST | `/api/admin/imports` | admin | multipart `file` (.xlsx) | `201 { import_id, filename, row_count, inserted, updated, errors[], issues[], warnings[] }`; 422 on parse errors with details |
+| POST | `/api/service/imports` | service | multipart `file` (.xlsx ≤ 20 MB); header `Idempotency-Key` (optional) | same body as above; `201` new, `200` replay (`replayed: true`); 409 key in progress; 413/415 |
 | GET  | `/api/data` | auth | see §5 | `{ rows: [...], total, page, page_size }` |
 
 ### Register flow
@@ -96,7 +101,7 @@ Base path `/api`. All JSON. Errors: `{ "error": "message" }` with appropriate st
 3. Register: verify link valid (exists, `used_at IS NULL`, `expires_at > now()`); login unique; create user with the link's role; set `used_at=now()`. Password min length 4 (prototype).
 
 ### Upload / parse rules
-- Accept `.xlsx`. Parse sheet `Висновок` (or first sheet). Skip rows 1–2. For each data row where `№ вагона` (xlsx col 2) is non-empty, map xlsx_col → key per columns.json, coercing to the column type. Trim text. Cells that fail integer/date coercion when the cell is non-empty → record a row-level warning but still import the row with NULL for that cell (don't abort the whole file). Create one `imports` row; insert all data rows with that `import_id` (**append**, never delete existing). Return `row_count`.
+- Accept `.xlsx`. Parse sheet `Висновок` (or first sheet). Skip rows 1–2. For each data row where `№ вагона` (xlsx col 2) is non-empty, map xlsx_col → key per columns.json, coercing to the column type. Trim text. Cells that fail integer/date coercion when the cell is non-empty → record a row-level warning but still import the row with NULL for that cell (don't abort the whole file). Create one `imports` row; **upsert** every data row on the business key `(wagon_number, operation_date, operation)` — new key → inserted, existing key → updated (never an error). If the database refuses a specific row (SQLSTATE class 22/23), that row is skipped and reported in `errors: [{line, code, reason}]` while all other rows are stored. Cell coercion problems are reported in `issues: [{line, column, label, type, value, reason}]` (and legacy `warnings` strings). See `docs/telegram/ARCHITECTURE.md`.
 
 ## 5. `GET /api/data` — query semantics (v2)
 
@@ -133,5 +138,5 @@ Shareable state (encoded in the URL query string, reproduced on load): `wagons`,
 
 ## 8. Env vars
 
-Backend: `DATABASE_URL`, `JWT_SECRET`, `FRONTEND_URL`, `PORT` (default 8080).
+Backend: `DATABASE_URL`, `JWT_SECRET`, `FRONTEND_URL`, `PORT` (default 8080), `ADMIN_LOGIN`/`ADMIN_PASSWORD` (initial admin), `SERVICE_LOGIN` (default `telegram-bot`) / `SERVICE_PASSWORD` (enables the service account; ≥ 32 chars).
 Frontend (build-time): `VITE_API_BASE` (default `/api` — same origin behind Caddy).

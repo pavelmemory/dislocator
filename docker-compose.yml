@@ -24,6 +24,11 @@ services:
       JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
       FRONTEND_URL: ${FRONTEND_URL:-https://localhost}
       PORT: "8080"
+      ADMIN_LOGIN: ${ADMIN_LOGIN:-test}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-test}
+      # Telegram bot machine account (disabled while SERVICE_PASSWORD is empty).
+      SERVICE_LOGIN: ${SERVICE_LOGIN:-telegram-bot}
+      SERVICE_PASSWORD: ${SERVICE_PASSWORD:-}
     depends_on:
       db:
         condition: service_healthy

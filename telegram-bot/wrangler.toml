@@ -1,0 +1,37 @@
+# Cloudflare Worker for the Dislocator Telegram import bot.
+# Setup steps: docs/telegram/SETUP.md.
+#
+# Secrets are NOT stored here. Set them with:
+#   npx wrangler secret put TELEGRAM_BOT_TOKEN
+#   npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
+#   npx wrangler secret put SERVICE_PASSWORD
+name = "dislocator-telegram-bot"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+workers_dev = true
+
+[vars]
+# Backend API base URL, including /api, no trailing slash.
+API_BASE_URL = "https://dislocator-api.onrender.com/api"
+# Backend service account login (must match SERVICE_LOGIN on Render).
+SERVICE_LOGIN = "telegram-bot"
+# Comma-separated Telegram user ids allowed to send files in a private chat.
+ALLOWED_USER_IDS = "339524303,388943356"
+# Comma-separated chat ids (channels start with -100…) whose posts are imported.
+ALLOWED_CHAT_IDS = ""
+
+# Webhook -> queue -> consumer. The consumer has up to 15 min wall time, enough
+# to wait for the backend to wake up from a free-tier cold start.
+[[queues.producers]]
+queue = "tg-imports"
+binding = "IMPORT_QUEUE"
+
+[[queues.consumers]]
+queue = "tg-imports"
+max_batch_size = 1
+max_batch_timeout = 1
+max_retries = 3
+dead_letter_queue = "tg-imports-dlq"
+
+[observability]
+enabled = true

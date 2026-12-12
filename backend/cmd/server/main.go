@@ -15,6 +15,7 @@ import (
 	"dislocator/backend/internal/config"
 	"dislocator/backend/internal/db"
 	"dislocator/backend/internal/handlers"
+	"dislocator/backend/internal/openapi"
 )
 
 func main() {
@@ -46,6 +47,22 @@ func main() {
 	mgr := auth.NewManager(cfg.JWTSecret)
 	api := handlers.New(pool, mgr, cfg)
 
+	r := newRouter(api, mgr, cfg)
+
+	srv := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	log.Printf("dislocator backend listening on :%s", cfg.Port)
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Fatalf("server: %v", err)
+	}
+}
+
+// newRouter wires every HTTP route. Kept separate from main so tests can walk
+// the routes without a database.
+func newRouter(api *handlers.API, mgr *auth.Manager, cfg config.Config) chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
@@ -68,6 +85,7 @@ func main() {
 	r.Route("/api", func(r chi.Router) {
 		// Public.
 		r.Get("/health", api.Health)
+		r.Get("/openapi.json", openapi.Handler)
 		r.Get("/columns", api.Columns)
 		r.Post("/auth/login", api.Login)
 		r.Get("/signup-links/{token}", api.GetSignupLink)
@@ -99,14 +117,5 @@ func main() {
 			})
 		})
 	})
-
-	srv := &http.Server{
-		Addr:              ":" + cfg.Port,
-		Handler:           r,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	log.Printf("dislocator backend listening on :%s", cfg.Port)
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Fatalf("server: %v", err)
-	}
+	return r
 }

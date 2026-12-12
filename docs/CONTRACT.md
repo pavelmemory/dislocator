@@ -86,6 +86,7 @@ Base path `/api`. All JSON. Errors: `{ "error": "message" }` with appropriate st
 |---|---|---|---|---|
 | GET  | `/api/health` | none | — | `{ "status": "ok" }` |
 | GET  | `/api/columns` | none | — | contents of columns.json `.columns` |
+| GET  | `/api/openapi.json` | none | — | OpenAPI 3.1 spec of this API (`backend/internal/openapi/openapi.json`; `DataRow` columns filled from columns.json). A test fails if a route is missing from it. |
 | POST | `/api/auth/login` | none | `{ login, password }` | `{ token, role, login }` |
 | GET  | `/api/auth/me` | auth | — | `{ login, role }` |
 | POST | `/api/admin/signup-links` | admin | `{ role: "admin"\|"viewer" }` | `{ token, role, expires_at, url }` |

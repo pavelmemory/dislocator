@@ -127,3 +127,17 @@ func TestOpenAPIServedWithoutAuth(t *testing.T) {
 		t.Errorf("DataRow has %d properties, want 35", n)
 	}
 }
+
+func TestDocsServedWithoutAuth(t *testing.T) {
+	rec := httptest.NewRecorder()
+	testRouter().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/docs", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("content type %q", ct)
+	}
+	if !strings.Contains(rec.Body.String(), `url: "openapi.json"`) {
+		t.Error("docs page does not point at openapi.json")
+	}
+}

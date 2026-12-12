@@ -86,6 +86,7 @@ func newRouter(api *handlers.API, mgr *auth.Manager, cfg config.Config) chi.Rout
 		// Public.
 		r.Get("/health", api.Health)
 		r.Get("/openapi.json", openapi.Handler)
+		r.Get("/docs", openapi.DocsHandler)
 		r.Get("/columns", api.Columns)
 		r.Post("/auth/login", api.Login)
 		r.Get("/signup-links/{token}", api.GetSignupLink)

@@ -34,6 +34,21 @@
         }
       }
     },
+    "/api/docs": {
+      "get": {
+        "operationId": "getDocs",
+        "summary": "Swagger UI for this document",
+        "description": "Interactive documentation page. Loads Swagger UI from the jsDelivr CDN.",
+        "tags": ["public"],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "HTML page",
+            "content": { "text/html": { "schema": { "type": "string" } } }
+          }
+        }
+      }
+    },
     "/api/health": {
       "get": {
         "operationId": "health",
